@@ -30,8 +30,7 @@ const panel = $('panel');
 
 const ctl = {
   posX: $('posX'), posY: $('posY'), scale: $('scale'), rotation: $('rotation'),
-  opacity: $('opacity'), feather: $('feather'), maskCy: $('maskCy'),
-  maskAspect: $('maskAspect'), blendMode: $('blendMode'),
+  opacity: $('opacity'), blendMode: $('blendMode'),
   glowOn: $('glowOn'), glowStrength: $('glowStrength'),
   cutMode: $('cutMode'), cutTol: $('cutTol'), cutSoft: $('cutSoft'),
 };
@@ -58,18 +57,28 @@ function fileToImage(file) {
   });
 }
 
+function onBackgroundLoaded() {
+  setupCanvasSize();
+  dropHint.classList.add('hide');
+  stageWrap.classList.remove('empty');
+  $('addOverlayBtn').disabled = layers.length >= MAX_LAYERS;
+  $('downloadBtn').disabled = false;
+  render();
+}
+
 $('bgInput').addEventListener('change', async (e) => {
   const f = e.target.files[0];
   if (!f) return;
   try {
     bgImage = await fileToImage(f);
-    setupCanvasSize();
-    dropHint.classList.add('hide');
-    $('addOverlayBtn').disabled = layers.length >= MAX_LAYERS;
-    $('downloadBtn').disabled = false;
-    render();
+    onBackgroundLoaded();
   } catch (_) { alert('画像を読み込めませんでした'); }
   e.target.value = '';
+});
+
+// 背景がまだ無い間は、枠内のタップでも画像を選べるようにする
+stageWrap.addEventListener('click', () => {
+  if (!bgImage) $('bgInput').click();
 });
 
 $('addOverlayBtn').addEventListener('click', () => {
@@ -89,16 +98,15 @@ async function addOverlay(file) {
   const layer = {
     image: img,
     x: 0.5, y: 0.42,
-    scale: 1.0, rotation: 0, opacity: 0.9,
+    scale: 1.0, rotation: 0, opacity: 0.5,
     // Screen は明るくする合成なので猫が白く飛んで透けて見える。
     // 背景を切り抜いてあるので、既定は猫本来の色が出る Normal にする。
     blendMode: 'source-over',
-    feather: 0.15, maskCy: 0.45, maskAspect: 1.25,
     cutout: { mode: 'ai', tolerance: 0.18, edgeSoften: 1 },
     glow: { enabled: true, strength: 0.18 },
     zIndex: layers.length,
     id: ++uid,
-    _masked: null, _dirty: true, _render: null,
+    _canvas: null, _dirty: true, _render: null,
     _cut: null, _cutDirty: true, _cutSize: 0, _cutMax: MASK_MAX,
     _aiMask: null, _aiPending: false,
   };
@@ -321,6 +329,30 @@ function backgroundRefs(d, w, h, tolOut2) {
   return refs;
 }
 
+/* 切り抜き後に残った被写体の範囲を求める（0〜1の相対値）。
+   マスクも配置も拡大率も、画像全体ではなくこの被写体を基準にすることで、
+   写真の余白の量に関係なく操作が同じ意味を持つようにする。 */
+function subjectBBox(canvas) {
+  const g = canvas.getContext('2d', { willReadFrequently: true });
+  const d = g.getImageData(0, 0, canvas.width, canvas.height).data;
+  const w = canvas.width, h = canvas.height;
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (d[(y * w + x) * 4 + 3] > 24) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < 0) return { x0: 0, y0: 0, w: 1, h: 1, cx: 0.5, cy: 0.5 };  // 全部透明
+  const x0 = minX / w, y0 = minY / h;
+  const bw = (maxX - minX + 1) / w, bh = (maxY - minY + 1) / h;
+  return { x0, y0, w: bw, h: bh, cx: x0 + bw / 2, cy: y0 + bh / 2 };
+}
+
 function buildCutCanvas(layer, maxSize) {
   const img = layer.image;
   let w = img.naturalWidth, h = img.naturalHeight;
@@ -478,9 +510,9 @@ function sourceFor(layer, maxSize, isExport) {
 }
 
 /* =========================================================
-   フェザー / 楕円マスクの適用
+   レイヤーの描画用ビットマップ
    ========================================================= */
-function buildMaskedCanvas(layer, maxSize, isExport) {
+function buildLayerCanvas(layer, maxSize, isExport) {
   const src = sourceFor(layer, maxSize, isExport);
   let w = src.naturalWidth || src.width;
   let h = src.naturalHeight || src.height;
@@ -490,38 +522,20 @@ function buildMaskedCanvas(layer, maxSize, isExport) {
 
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
-  const cx2 = c.getContext('2d');
+  const cx2 = c.getContext('2d', { willReadFrequently: true });
   cx2.drawImage(src, 0, 0, w, h);
-
-  // マスクを destination-in で適用
-  cx2.globalCompositeOperation = 'destination-in';
-  const cx = w * 0.5;
-  const cy = h * layer.maskCy;
-  const aspect = layer.maskAspect;              // >1 で縦長
-  const rBase = Math.max(w, h) * 0.62;
-  const feather = Math.min(0.999, Math.max(0, layer.feather));
-
-  cx2.save();
-  cx2.translate(cx, cy);
-  cx2.scale(1, aspect);
-  const grad = cx2.createRadialGradient(0, 0, 0, 0, 0, rBase);
-  grad.addColorStop(0, 'rgba(0,0,0,1)');
-  grad.addColorStop(Math.max(0.001, 1 - feather), 'rgba(0,0,0,1)');
-  grad.addColorStop(1, 'rgba(0,0,0,0)');
-  cx2.fillStyle = grad;
-  cx2.fillRect(-w * 2, -h * 3, w * 4, h * 6);
-  cx2.restore();
-  cx2.globalCompositeOperation = 'source-over';
+  // 配置・拡大率・選択枠は、写真の余白ではなく被写体そのものを基準にする
+  c._bbox = subjectBBox(c);
   return c;
 }
 
-/* プレビュー用マスクのキャッシュ（変更のあったレイヤーだけ再生成） */
-function ensurePreviewMask(layer) {
-  if (layer._dirty || !layer._masked) {
-    layer._masked = buildMaskedCanvas(layer, MASK_MAX, false);
+/* プレビュー用ビットマップのキャッシュ（変更のあったレイヤーだけ再生成） */
+function ensurePreviewCanvas(layer) {
+  if (layer._dirty || !layer._canvas) {
+    layer._canvas = buildLayerCanvas(layer, MASK_MAX, false);
     layer._dirty = false;
   }
-  return layer._masked;
+  return layer._canvas;
 }
 
 /* =========================================================
@@ -548,19 +562,27 @@ function renderTo(g, W, H, isExport) {
     if (!layer.image) continue;
     // 書き出し時は必要な描画ピクセル数に合わせて作り直す
     // （プレビュー用キャッシュは最大 MASK_MAX なので流用すると拡大でぼやける）
+    // 被写体が描画上 min(W,H)*0.7*scale になるので、余白込みの画像全体では
+    // その 1/被写体比率 のピクセル数が必要。切り抜き前は比率1として扱う。
+    const bbRatio = (layer._canvas && layer._canvas._bbox)
+      ? Math.max(layer._canvas._bbox.w, layer._canvas._bbox.h) : 1;
     const mc = isExport
-      ? buildMaskedCanvas(layer, Math.max(1, Math.ceil(Math.min(W, H) * 0.7 * layer.scale)), true)
-      : ensurePreviewMask(layer);
+      ? buildLayerCanvas(layer, Math.max(1, Math.ceil(Math.min(W, H) * 0.7 * layer.scale / bbRatio)), true)
+      : ensurePreviewCanvas(layer);
 
+    const bb = mc._bbox || { cx: 0.5, cy: 0.5, w: 1, h: 1 };
     const anchorX = layer.x * W;
     const anchorY = layer.y * H;
-    const fit = (Math.min(W, H) * 0.7) / Math.max(mc.width, mc.height);
+    // 拡大率は被写体の大きさを基準にする。写真の余白の量が違っても
+    // 同じ拡大率なら猫が同じ大きさで出る。
+    const fit = (Math.min(W, H) * 0.7) / Math.max(bb.w * mc.width, bb.h * mc.height);
     const drawScale = fit * layer.scale;
     const dw = mc.width * drawScale;
     const dh = mc.height * drawScale;
-    // マスク中心をアンカー位置に合わせるためのオフセット
-    const offY = (layer.maskCy - 0.5) * dh;
-    const top = -dh / 2 - offY;
+    // 被写体の中心がアンカー位置に来るように画像をずらす
+    const offX = (0.5 - bb.cx) * dw;
+    const offY = (0.5 - bb.cy) * dh;
+    const bbW = bb.w * dw, bbH = bb.h * dh;
 
     g.save();
     g.translate(anchorX, anchorY);
@@ -568,7 +590,7 @@ function renderTo(g, W, H, isExport) {
 
     // グロー（後光）
     if (layer.glow.enabled && layer.glow.strength > 0) {
-      const gr = Math.max(dw, dh) * 0.62;
+      const gr = Math.max(bbW, bbH) * 0.62;
       const a = layer.glow.strength * 0.55;
       const gg = g.createRadialGradient(0, 0, gr * 0.08, 0, 0, gr);
       gg.addColorStop(0, `rgba(255,255,255,${a})`);
@@ -582,14 +604,14 @@ function renderTo(g, W, H, isExport) {
 
     g.globalCompositeOperation = layer.blendMode;
     g.globalAlpha = layer.opacity;
-    g.drawImage(mc, -dw / 2, top, dw, dh);
+    g.drawImage(mc, -dw / 2 + offX, -dh / 2 + offY, dw, dh);
     g.restore();
     g.globalAlpha = 1;
     g.globalCompositeOperation = 'source-over';
 
     // ヒットテスト・枠描画用メトリクス（プレビュー描画時のみ）
     if (!isExport) {
-      layer._render = { ax: anchorX, ay: anchorY, dw, dh, top, mc };
+      layer._render = { ax: anchorX, ay: anchorY, dw, dh, bbW, bbH, bb, mc };
     }
   }
 
@@ -603,7 +625,7 @@ function renderTo(g, W, H, isExport) {
     g.strokeStyle = 'rgba(110,168,255,0.9)';
     g.lineWidth = 2 * cssToCanvas();
     g.setLineDash([8, 6]);
-    g.strokeRect(-m.dw / 2, m.top, m.dw, m.dh);
+    g.strokeRect(-m.bbW / 2, -m.bbH / 2, m.bbW, m.bbH);
     g.setLineDash([]);
 
     const hr = handleRadius();
@@ -663,10 +685,11 @@ function toLocal(layer, px, py) {
   return { x: dx * Math.cos(a) - dy * Math.sin(a), y: dx * Math.sin(a) + dy * Math.cos(a) };
 }
 
+/* 枠・ハンドルは被写体の範囲に合わせる（原点＝被写体の中心） */
 function cornersOf(m) {
   return [
-    [-m.dw / 2, m.top], [m.dw / 2, m.top],
-    [m.dw / 2, m.top + m.dh], [-m.dw / 2, m.top + m.dh],
+    [-m.bbW / 2, -m.bbH / 2], [m.bbW / 2, -m.bbH / 2],
+    [m.bbW / 2, m.bbH / 2], [-m.bbW / 2, m.bbH / 2],
   ];
 }
 
@@ -674,14 +697,15 @@ function hitRect(l, px, py) {
   if (!l._render) return false;
   const p = toLocal(l, px, py);
   const m = l._render;
-  return p.x >= -m.dw / 2 && p.x <= m.dw / 2 && p.y >= m.top && p.y <= m.top + m.dh;
+  return Math.abs(p.x) <= m.bbW / 2 && Math.abs(p.y) <= m.bbH / 2;
 }
 
 function alphaAt(l, px, py) {
   const m = l._render;
   const p = toLocal(l, px, py);
-  const u = Math.floor((p.x + m.dw / 2) / m.dw * m.mc.width);
-  const v = Math.floor((p.y - m.top) / m.dh * m.mc.height);
+  // ローカル原点は被写体の中心 = マスク画像上の (bb.cx, bb.cy)
+  const u = Math.floor((m.bb.cx + p.x / m.dw) * m.mc.width);
+  const v = Math.floor((m.bb.cy + p.y / m.dh) * m.mc.height);
   if (u < 0 || v < 0 || u >= m.mc.width || v >= m.mc.height) return 0;
   return m.mc.getContext('2d').getImageData(u, v, 1, 1).data[3];
 }
@@ -900,9 +924,6 @@ function syncControls() {
   applyCutModeUI(l.cutout.mode);
   ctl.cutTol.value = l.cutout.tolerance; $('cutTolo').textContent = Math.round(l.cutout.tolerance * 100) + '%';
   ctl.cutSoft.value = l.cutout.edgeSoften; $('cutSofto').textContent = l.cutout.edgeSoften + 'px';
-  ctl.feather.value = l.feather; $('feathero').textContent = Math.round(l.feather * 100) + '%';
-  ctl.maskCy.value = l.maskCy; $('maskCyo').textContent = Math.round(l.maskCy * 100) + '%';
-  ctl.maskAspect.value = l.maskAspect; $('maskAspecto').textContent = l.maskAspect.toFixed(2);
   ctl.blendMode.value = l.blendMode;
   ctl.glowOn.checked = l.glow.enabled;
   ctl.glowStrength.value = l.glow.strength;
@@ -959,15 +980,6 @@ ctl.cutSoft.addEventListener('change', () => withLayer(l => {
   l._cutMax = MASK_MAX; l._cutDirty = true;
 }, true));
 
-ctl.feather.addEventListener('input', () => withLayer(l => {
-  l.feather = +ctl.feather.value; $('feathero').textContent = Math.round(l.feather * 100) + '%';
-}, true));
-ctl.maskCy.addEventListener('input', () => withLayer(l => {
-  l.maskCy = +ctl.maskCy.value; $('maskCyo').textContent = Math.round(l.maskCy * 100) + '%';
-}, true));
-ctl.maskAspect.addEventListener('input', () => withLayer(l => {
-  l.maskAspect = +ctl.maskAspect.value; $('maskAspecto').textContent = l.maskAspect.toFixed(2);
-}, true));
 ctl.blendMode.addEventListener('change', () => withLayer(l => { l.blendMode = ctl.blendMode.value; }));
 ctl.glowOn.addEventListener('change', () => withLayer(l => { l.glow.enabled = ctl.glowOn.checked; }));
 ctl.glowStrength.addEventListener('input', () => withLayer(l => {
@@ -1012,11 +1024,7 @@ stageWrap.addEventListener('drop', async (e) => {
   if (!bgImage) {
     try {
       bgImage = await fileToImage(files[0]);
-      setupCanvasSize();
-      dropHint.classList.add('hide');
-      $('addOverlayBtn').disabled = false;
-      $('downloadBtn').disabled = false;
-      render();
+      onBackgroundLoaded();
     } catch (_) {}
     files.shift();
   }
@@ -1054,16 +1062,40 @@ function doExport() {
   renderTo(out.getContext('2d'), W, H, true);
 
   out.toBlob((blob) => {
-    if (!blob) return;
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `composite_${tstamp()}.png`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (blob) saveBlob(blob, `composite_${tstamp()}.png`);
   }, 'image/png');
+}
+
+/* iPhone/iPad は共有シート経由でないとカメラロールに保存できないため、
+   ファイル共有に対応している端末では共有シートを開く（「画像を保存」でカメラロールに入る）。
+   非対応のPCなどでは従来どおりダウンロードする。 */
+function canShareFiles() {
+  try {
+    const probe = new File([new Blob(['.'], { type: 'image/png' })], 'probe.png', { type: 'image/png' });
+    return !!(navigator.canShare && navigator.canShare({ files: [probe] }));
+  } catch (_) {
+    return false;
+  }
+}
+
+async function saveBlob(blob, filename) {
+  if (canShareFiles()) {
+    try {
+      await navigator.share({ files: [new File([blob], filename, { type: 'image/png' })] });
+      return;
+    } catch (e) {
+      if (e && e.name === 'AbortError') return;   // ユーザーが共有シートを閉じただけ
+      // それ以外（共有できない等）はダウンロードにフォールバック
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function tstamp() {
@@ -1073,4 +1105,7 @@ function tstamp() {
 }
 
 /* 初期化 */
+stageWrap.classList.add('empty');
+// 共有シートが使える端末（iPhone等）では「保存」、それ以外は「ダウンロード」と出す
+if (canShareFiles()) $('downloadBtn').textContent = '画像を保存';
 rebuildLayerUI();

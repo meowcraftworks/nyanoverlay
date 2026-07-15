@@ -102,6 +102,7 @@ html, body {
   pointer-events: none; padding: 20px;
 }
 .drop-hint.hide { display: none; }
+.stage-wrap.empty { cursor: pointer; }
 .stage-wrap.dragover { outline: 2px dashed var(--accent); outline-offset: -6px; }
 
 /* ---------- thumbnails ---------- */
