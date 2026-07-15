@@ -1,0 +1,14 @@
+# Cloudflare Pages のヘッダー設定
+#
+# 注意: AIをマルチスレッド化する Cross-Origin-Opener-Policy / Embedder-Policy は
+# 意図的に設定していない。クロスオリジン分離を有効にすると AdSense の広告が
+# 読み込めなくなり、広告収入と両立しないため。AIは1スレッドで動かす。
+
+# AIの実行エンジンとモデルは中身が変わらないので長期キャッシュさせる。
+# これで2回目以降の訪問者は約7MBを再ダウンロードしなくて済む。
+/ai/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
