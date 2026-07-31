@@ -213,3 +213,60 @@ hr { border: none; border-top: 1px solid var(--line); margin: 8px 0; }
 .app-footer a { color: var(--muted); }
 .app-footer a:hover { color: var(--text); }
 .app-footer .copyright { margin: 0 0 4px; }
+
+/* ---------- 読み物コンテンツ ---------- */
+.article {
+  max-width: 760px;
+  margin: 40px auto 0;
+  padding: 0 4px;
+  line-height: 1.85;
+}
+.article section { margin-bottom: 34px; }
+.article h2 {
+  font-size: 1.2rem;
+  margin: 0 0 14px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.article h3 {
+  font-size: 1rem;
+  margin: 22px 0 6px;
+  color: var(--text);
+}
+.article p {
+  margin: 0 0 14px;
+  color: #cfd3e0;
+  font-size: .95rem;
+}
+.article strong { color: var(--text); font-weight: 600; }
+
+.steps { margin: 0; padding-left: 1.3em; }
+.steps li { margin-bottom: 14px; color: #cfd3e0; font-size: .95rem; }
+.steps li strong { display: inline; }
+
+.faq h3 {
+  position: relative;
+  padding-left: 1.4em;
+}
+.faq h3::before {
+  content: "Q.";
+  position: absolute;
+  left: 0;
+  color: var(--accent);
+  font-weight: 700;
+}
+.faq p { padding-left: 1.4em; }
+
+.ad-slot {
+  margin: 30px 0;
+  min-height: 90px;
+  text-align: center;
+}
+.ad-slot::before {
+  content: "広告";
+  display: block;
+  font-size: .65rem;
+  color: var(--muted);
+  letter-spacing: .1em;
+  margin-bottom: 4px;
+}
